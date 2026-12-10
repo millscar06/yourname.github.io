@@ -1,0 +1,249 @@
+---
+title: "Mapping the Wild"
+subtitle: "A Case Study on Trail Appeal Across National Parks"
+author: "Carson Mills"
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 2
+    code-fold: true
+    code-summary: "Show Code"
+    self-contained: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+
+# Introduction
+
+## What Makes Certain Hiking Trails More Appealing Than Others?
+
+When trying to plan a trip to visit national parks it can be difficult to decide where to go. This is because different national parks have different features, some have more trails, some have fewer trails, some have beautiful forests and trees, some have gorgeous waterfalls or other views.
+
+In this study, we will analyze data from 3,197 reviewed hiking trails to better understand what makes certain trails more appealing than others. We will look at several characteristics, including trail length, elevation gain, difficulty, route type, scenic views, waterfalls, and wildlife.
+
+Using an analysis of covariance (ANCOVA), we will explore the relationship between these characteristics and average trail ratings while accounting for differences in other trail characteristics. We will also compare adjusted average ratings across parks to see which parks stand out from the rest.
+
+From our study we were able to see that waterfalls have a statistically significant positive association on trail ratings and that either Canyonlands or Fort Pickens is the gold standard of national parks.
+
+# Preparing the Data
+
+```{r}
+#load in libraries
+library(tidyverse)
+library(jsonlite)
+library(broom)
+library(emmeans)
+library(car)
+```
+
+```{r}
+#Read in the Data and edit it
+trails <- fromJSON("all_trails.json")
+
+#Convert Units to Imperial
+trails <- trails %>%
+  mutate(
+    length_miles = length_meters / 1609.344,
+    elevation_gain_feet = elevation_gain_meters * 3.28084
+  ) %>%
+  select(-length_meters, -elevation_gain_meters)
+
+#Convert the Categorical Variables to factors
+trails <- trails %>%
+  mutate(
+    park_name = as.factor(park_name),
+    difficulty_rating = as.factor(difficulty_rating),
+    route_type = as.factor(route_type),
+    has_waterfall = as.factor(has_waterfall),
+    has_wildlife = as.factor(has_wildlife),
+    has_views = as.factor(has_views)
+  )
+#Remove trails that have not been reviewed as they could interfere with our model
+trails <- trails %>%
+  filter(number_of_reviews > 0)
+```
+
+# Building the Model
+
+```{r}
+#Fit the model for our ANCOVA analysis
+mod <- lm(average_rating ~ park_name +
+            length_miles +
+            elevation_gain_feet +
+            difficulty_rating +
+            route_type * has_views +
+            has_waterfall +
+            has_wildlife,
+          data = trails)
+```
+
+I left trail name out as it is unimportant and number of reviews out as it could have an effect on the overall rating but is not entirely related to actual trail characteristics which is what we are looking for. I included all of the other datapoints as they are characteristics of the trail which we would like to observe and see how they relate to ratings.
+
+# Decoding the Model
+
+## Hypothesis Test for Interaction
+
+$H_0$: The effect of scenic views on average trail ratings
+does not depend on route type.
+
+$H_A$: The effect of scenic views on average trail ratings
+depends on route type.
+
+Significance level: $\alpha = 0.05$
+
+
+```{r}
+car::Anova(mod, type = 2)
+```
+
+From this test we got a p-value of 0.08559 for the interaction between route type and scenic views. This means that with our significance level of 0.05 we fail to reject our null hypothesis as our p-value is larger than our significance level. We do not have sufficient statistical evidence to conclude that the relationship between scenic views and average trail ratings depends on route type.
+
+
+```{r}
+#Chart the types of trails and their scenic views
+emmip(mod, has_views ~ route_type, type = "response") +
+  labs(
+    title = "Scenic Views and Trail Types",
+    x = "Trail Type",
+    y = "Estimated Average Trail Rating",
+    color = "Has Scenic Views"
+  ) +
+  theme_minimal()
+```
+
+From this chart we can see that having scenic views appears to be associated with higher ratings for both loop and out and back trails and lower ratings for point to point trails. Scenic views appear to have the greatest positive association with the ratings of out and back trails. However, as mentioned earlier, due to our p-value we do not have sufficient statistical evidence to conclude that the relationship between scenic views and trail ratings differs by route type.
+
+## Does Trail Layout Matter?
+```{r}
+#Calculate adjusted mean ratings for each route type
+route_means <- emmeans(mod, specs = "route_type")
+route_means
+```
+
+```{r}
+#Compare route types and estimated means
+pairs(route_means, adjust = "tukey")
+```
+
+After accounting for the other variables in our model, we can see that loop trails have an estimated average rating 0.0804 points higher than out and back trails. Using a significance level of 0.05, we received a p-value of 0.0229. This means that we reject our null hypothesis and conclude that there is a statistically significant difference between the adjusted average ratings of loop and out and back trails. Interestingly, point to point trails have the highest estimated average rating at 4.51 and have a statistically significantly higher adjusted average rating than both loop and out and back trails.
+
+## Natural Features
+```{r}
+waterfall_means <- emmeans(mod, specs = "has_waterfall")
+waterfall_means
+pairs(waterfall_means)
+
+wildlife_means <- emmeans(mod, specs = "has_wildlife")
+wildlife_means
+pairs(wildlife_means)
+
+view_means <- emmeans(mod, specs = ~ has_views | route_type)
+view_means
+pairs(view_means)
+```
+
+### Waterfalls
+From these data points we see that holding all other variables constant, a trail with a waterfall is estimated to have on average a rating 0.0985 points higher than a trail without a waterfall. Given the p-value of less than 0.0001 and our significance level of 0.05, this is a statistically significant finding.
+
+### Wildlife
+From these data points we see that holding all other variables constant, a trail with wildlife is estimated to have on average a rating 0.0385 points higher than a trail without wildlife. Given the p-value of 0.0485 and our significance level of 0.05, this is a statistically significant finding, although our p-value is very close to our significance level.
+
+### Views
+Scenic views are associated with an estimated increase of 0.0903 points for loop trails, an increase of 0.1684 points for out and back trails, and a decrease of 0.0926 points for point to point trails. However, only the out and back comparison is statistically significant at the 0.05 level.
+
+### Summary of Natural Features
+The natural feature that provides the greatest consistent estimated improvement across all trail types in our model is the inclusion of a waterfall. However, when specifically looking at out and back trails, scenic views are associated with an even greater estimated increase in average trail ratings than waterfalls.
+
+
+# Leveling the Playing Field: National Park Rankings
+
+```{r}
+#Calculate adjusted average ratings for each national park
+park_means <- emmeans(mod, specs = "park_name")
+
+park_rankings <- park_means %>%
+  as.data.frame() %>%
+  arrange(desc(emmean))
+
+park_rankings
+```
+
+```{r}
+#| fig-height: 14
+#| fig-width: 10
+
+#Plot adjusted national park ratings
+ggplot(park_rankings,
+       aes(x = reorder(park_name, emmean), y = emmean)) +
+  geom_point(color = "darkgreen") +
+  geom_errorbar(aes(ymin = lower.CL, ymax = upper.CL),
+                width = 0.2) +
+  coord_flip() +
+  labs(
+    title = "Adjusted National Park Trail Ratings",
+    subtitle = "Controlling for differences in trail characteristics",
+    x = "National Park",
+    y = "Estimated Average Trail Rating"
+  ) +
+  theme_minimal()
+```
+
+Fort Pickens has the highest adjusted rating of 4.811. However, it only has two different trails, and the small sample size leads to a large confidence interval. I would say that a more reasonable gold standard is Canyonlands National Park, with an adjusted average rating of 4.612 and a considerably narrower confidence interval.
+
+# Assumption Testing
+
+## Linearity
+```{r}
+#Residuals vs Fitted Plot
+plot(mod, which = 1)
+```
+
+From our residuals vs. fitted plot we can see that the red line stays relatively close to zero throughout most of the plot. Although there is some slight curvature, there does not appear to be a strong nonlinear relationship. Because of this, I would say that our linearity assumption is reasonable.
+
+## Independence
+
+The independence assumption is questionable as multiple trails are located within the same national park and may share similar characteristics or even be reviewed by the same hikers. Although we account for differences between national parks in our model, we cannot guarantee that all of our observations are independent of one another due to the mentioned possible factors.
+
+## Normality
+
+```{r}
+#Residuals Distribution
+hist(residuals(mod),
+     main = "Distribution of Residuals",
+     xlab = "Residuals")
+```
+
+```{r}
+plot(mod, which = 2)
+```
+
+From our histogram of residuals we can see that our residuals are left-skewed and do not appear to follow a normal distribution. This is further demonstrated by our Q-Q plot, where the residuals deviate considerably from the line, especially on the lower end. Because of this I would say that normality is not a reasonable assumption and has been violated.
+
+## Equal Variance
+
+```{r}
+plot(mod, which = 3)
+```
+
+From our residuals vs. fitted plot we can see that the spread of our residuals is not very consistent across our fitted values. This may partially be due to the fact that our ratings are limited to a scale of 1 to 5. Because of this, I would say that our equal variance assumption is questionable.
+
+## Overall Assumptions
+
+As some of our LINE assumptions are violated or questionable, we should be cautious when interpreting the results of our model, particularly our p-values and confidence intervals. Additionally, our model has an R-squared value of 0.1663, meaning that approximately 16.63% of the variation in average trail ratings can be explained by our model. This suggests that there are many other factors that contribute to trail ratings that are not accounted for in our dataset. Although our model provides some interesting insights into ratings and what can influence them we should not base all of our decisions about what makes trails more popular based on this model.
+
+# Conclusion
+# Conclusion and Recommendations
+
+From our analysis we were able to identify several trail characteristics that are associated with higher average ratings. After accounting for the other variables in our model, we found that point to point trails had the highest estimated average rating, followed by loop trails and then out and back trails.
+
+When looking at natural features, we found that waterfalls provided the greatest estimated increase in average trail ratings. Interestingly, scenic views were associated with the greatest estimated increase in ratings for out and back trails, although we did not have sufficient statistical evidence to conclude that this relationship differs by route type.
+
+When comparing national parks, Canyonlands National Park stood out as a strong candidate for the gold standard, with an adjusted average rating of 4.612 and a large sample size.
+
+Based on our findings, I would recommend that hikers looking for an enjoyable hiking experience consider point to point trails and trails with waterfalls. For those who prefer out and back trails, I would recommend looking for trails with scenic views.
+
+Given the limitations of our model, these recommendations should not be taken as concrete truth. With only 16.63% of the variation in average trail ratings explained by our model, there are clearly many other factors that contribute to a hiker's experience. Ultimately, it should come down to what you feel makes a trail exciting or worth it personally.
